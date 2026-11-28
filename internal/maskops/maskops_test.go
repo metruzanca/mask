@@ -82,7 +82,7 @@ func TestBuildPayload(t *testing.T) {
 			"GITHUB_TOKEN": "ghp_1",
 		},
 	}
-	p := BuildPayload("work", m)
+	p := BuildPayload("work", m, nil)
 	if p.Name != "work" {
 		t.Errorf("Name = %q", p.Name)
 	}
@@ -114,6 +114,44 @@ func TestBuildPayload(t *testing.T) {
 	}
 }
 
+func TestBuildPayloadExtraVars(t *testing.T) {
+	m := config.Mask{
+		GitName:  "W",
+		GitEmail: "w@x.com",
+		Env:      map[string]string{"AWS_PROFILE": "work"},
+	}
+	p := BuildPayload("work", m, map[string]string{"GH_TOKEN": "gho_1"})
+
+	vals := map[string]string{}
+	for _, a := range p.Vars {
+		vals[a.Name] = a.Value
+	}
+	if vals["GH_TOKEN"] != "gho_1" {
+		t.Errorf("extra GH_TOKEN = %q, want gho_1", vals["GH_TOKEN"])
+	}
+	if vals["AWS_PROFILE"] != "work" {
+		t.Errorf("mask env lost: %+v", vals)
+	}
+	want := []string{"AWS_PROFILE", "GH_TOKEN"}
+	if len(p.UserEnvNames) != len(want) || p.UserEnvNames[0] != want[0] || p.UserEnvNames[1] != want[1] {
+		t.Errorf("UserEnvNames = %v, want %v", p.UserEnvNames, want)
+	}
+}
+
+func TestBuildPayloadExplicitEnvWinsOverExtra(t *testing.T) {
+	m := config.Mask{
+		GitName:  "W",
+		GitEmail: "w@x.com",
+		Env:      map[string]string{"GH_TOKEN": "explicit"},
+	}
+	p := BuildPayload("work", m, map[string]string{"GH_TOKEN": "resolved"})
+	for _, a := range p.Vars {
+		if a.Name == "GH_TOKEN" && a.Value != "explicit" {
+			t.Errorf("GH_TOKEN = %q, want the explicit mask env value", a.Value)
+		}
+	}
+}
+
 func TestRestoreTarget(t *testing.T) {
 	cfg := cfgWith("work", "personal")
 
@@ -136,7 +174,7 @@ func TestRestoreTarget(t *testing.T) {
 }
 
 func TestBuildPayloadRemembersLast(t *testing.T) {
-	p := BuildPayload("work", config.Mask{GitName: "W", GitEmail: "w@x.com"})
+	p := BuildPayload("work", config.Mask{GitName: "W", GitEmail: "w@x.com"}, nil)
 	found := false
 	for _, a := range p.Vars {
 		if a.Name == shellout.LastMaskEnv {

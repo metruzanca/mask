@@ -22,6 +22,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 		GitName:  "Metru Zanca",
 		GitEmail: "metru@zanca.dev",
 		SSHKey:   "~/.ssh/id_ed25519_terminal_shop",
+		GHUser:   "octocat",
 	})
 
 	if err := cfg.SaveFile(path); err != nil {
@@ -47,6 +48,10 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	}
 	if names := got.Names(); names[0] != "personal" || names[1] != "work" {
 		t.Errorf("Names not sorted: %v", names)
+	}
+	w, _ := got.Get("work")
+	if w.GHUser != "octocat" {
+		t.Errorf("gh_user round trip = %q, want octocat", w.GHUser)
 	}
 }
 

@@ -7,12 +7,14 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -148,7 +150,7 @@ func newSwitch() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			payload := maskops.BuildPayload(name, m)
+			payload := buildPayload(cmd, name, m)
 			info, inRepo := currentRepo()
 			if inRepo {
 				payload.Repo = info.ID
@@ -204,7 +206,7 @@ func newOn() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			payload := maskops.BuildPayload(name, m)
+			payload := buildPayload(cmd, name, m)
 			if inRepo {
 				payload.Repo = info.ID
 				if cfg.Automatic() {
@@ -525,7 +527,7 @@ func newHook() *cobra.Command {
 			switch d.Action {
 			case hookops.ActionSwitch:
 				m, _ := cfg.Get(d.Mask)
-				payload = maskops.BuildPayload(d.Mask, m)
+				payload = buildPayload(cmd, d.Mask, m)
 				payload.Repo = d.RepoID
 			case hookops.ActionOff:
 				// The empty payload clears the mask; only the repo marker is
@@ -541,6 +543,41 @@ func newHook() *cobra.Command {
 			return err
 		},
 	}
+}
+
+// ghToken resolves a gh CLI account's token, without changing the account gh
+// considers active. It is a variable so tests can stub the lookup.
+var ghToken = func(user string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "gh", "auth", "token", "--user", user).CombinedOutput()
+	if err != nil {
+		if msg := strings.TrimSpace(string(out)); msg != "" {
+			return "", errors.New(msg)
+		}
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// buildPayload assembles the shell payload for a mask. A mask with gh_user gets
+// that account's token exported as GH_TOKEN, so gh commands act as the mask
+// without touching gh's global active account. An explicit GH_TOKEN in the
+// mask's env table wins. A missing or unauthenticated gh only warns: a broken
+// directory hook must never stop a switch.
+func buildPayload(cmd *cobra.Command, name string, m config.Mask) shellout.Payload {
+	var extra map[string]string
+	if m.GHUser != "" {
+		if _, ok := m.Env["GH_TOKEN"]; !ok {
+			token, err := ghToken(m.GHUser)
+			if err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "mask: could not get a gh token for %q: %v\n", m.GHUser, err)
+			} else if token != "" {
+				extra = map[string]string{"GH_TOKEN": token}
+			}
+		}
+	}
+	return maskops.BuildPayload(name, m, extra)
 }
 
 // currentRepo resolves the repository containing the working directory.

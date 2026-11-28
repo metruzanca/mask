@@ -16,10 +16,14 @@ import (
 
 // Mask is one named identity.
 type Mask struct {
-	GitName  string            `toml:"git_name"`
-	GitEmail string            `toml:"git_email"`
-	SSHKey   string            `toml:"ssh_key"`
-	Env      map[string]string `toml:"env,omitempty"`
+	GitName  string `toml:"git_name"`
+	GitEmail string `toml:"git_email"`
+	SSHKey   string `toml:"ssh_key"`
+	// GHUser names a gh CLI account. When set, mask resolves that account's
+	// token and exports it as GH_TOKEN, so gh commands act as that account
+	// without changing gh's global active account. Optional.
+	GHUser string            `toml:"gh_user,omitempty"`
+	Env    map[string]string `toml:"env,omitempty"`
 }
 
 // Settings is the [settings] table. Automatic is a pointer so an absent field

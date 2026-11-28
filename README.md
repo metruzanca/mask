@@ -29,6 +29,8 @@ last wore there; leave and it takes the mask off.
   environment variables, so a read-only or managed `~/.gitconfig` is fine.
 * **SSH key per identity.** `git push` uses the key belonging to the mask, not
   whichever key happens to be first in your agent.
+* **GitHub CLI per identity.** A mask can name a `gh` account, so `gh pr` and
+  friends act as that account without changing the global active one.
 * **Extra environment variables.** Attach `GITHUB_TOKEN`, `AWS_PROFILE`, or
   anything else to a mask and have it appear and disappear with it.
 * **Nested repos and worktrees.** The innermost repository wins. Worktrees and
@@ -265,6 +267,34 @@ Environment variables in a mask's `env` table are exported with the mask and
 removed when it goes off:
 
 ![Per-mask environment variables changing with the directory](docs/gifs/env-vars.gif)
+
+### GitHub CLI identity
+
+If you use `gh` and are logged in to more than one account, a mask can carry the
+GitHub account name instead of a token:
+
+```toml
+[mask.work]
+  git_name  = "Sam Rivera"
+  git_email = "sam@work.example"
+  ssh_key   = "~/.ssh/id_ed25519_work"
+  gh_user   = "work-account"
+```
+
+When the mask is worn, `mask` asks `gh auth token --user work-account` for that
+account's token and exports it as `GH_TOKEN`. `gh` gives `GH_TOKEN` precedence
+over its stored accounts, so `gh pr`, `gh api`, and `gh auth status` act as that
+account, while `gh`'s global active account is left alone. Turning the mask off
+or switching to another mask removes the variable again.
+
+The token is never written to the config file, so it follows whatever is stored
+in `gh`'s keyring and survives token rotation. Git pushes still use the mask's
+SSH key; `gh_user` only changes what the `gh` CLI does.
+
+`gh_user` is optional and only useful on GitHub. If `gh` is missing or no such
+account is logged in, mask prints a warning and wears the rest of the mask
+without a token, so a directory change never fails. An explicit `GH_TOKEN` in
+`[mask.<name>.env]` takes precedence over `gh_user`.
 
 Both settings can also be changed from the CLI with `mask config`, which
 creates the config file when it is missing:

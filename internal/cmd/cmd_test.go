@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -173,6 +174,121 @@ func TestHookQuietWhenNotifyOff(t *testing.T) {
 	}
 	if !strings.Contains(stdout, "set -e MASK_NAME") {
 		t.Errorf("stdout = %q, want shell code", stdout)
+	}
+}
+
+func stubGH(t *testing.T, token string, err error) *string {
+	t.Helper()
+	var called string
+	orig := ghToken
+	ghToken = func(user string) (string, error) {
+		called = user
+		return token, err
+	}
+	t.Cleanup(func() { ghToken = orig })
+	return &called
+}
+
+func withGHUser(cfg *config.Config, name, user string) {
+	m, _ := cfg.Get(name)
+	m.GHUser = user
+	cfg.Set(name, m)
+}
+
+func TestSwitchExportsGHTokenForGHUser(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("MASK_NAME", "")
+	t.Setenv("MASK_REPO", "")
+	t.Chdir(t.TempDir())
+	writeTestConfigWith(t, func(cfg *config.Config) { withGHUser(cfg, "work", "octocat") })
+	called := stubGH(t, "gho_test", nil)
+
+	stdout, stderr, err := runMask(t, "--shell=fish", "switch", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(stderr, "gh token") {
+		t.Errorf("stderr = %q, want no gh warning on success", stderr)
+	}
+	if *called != "octocat" {
+		t.Errorf("ghUser lookup = %q, want octocat", *called)
+	}
+	if !strings.Contains(stdout, "set -gx GH_TOKEN 'gho_test'") {
+		t.Errorf("stdout = %q, want GH_TOKEN export", stdout)
+	}
+	if !strings.Contains(stdout, "MASK_ENV_MASK 'GH_TOKEN'") {
+		t.Errorf("stdout = %q, want GH_TOKEN tracked for unset", stdout)
+	}
+}
+
+func TestSwitchWithoutGHUserDoesNotCallGH(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("MASK_NAME", "")
+	t.Setenv("MASK_REPO", "")
+	t.Chdir(t.TempDir())
+	writeTestConfig(t)
+	called := stubGH(t, "gho_test", nil)
+
+	stdout, _, err := runMask(t, "--shell=fish", "switch", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *called != "" {
+		t.Errorf("gh token looked up for %q, want no lookup without gh_user", *called)
+	}
+	if strings.Contains(stdout, "GH_TOKEN") {
+		t.Errorf("stdout = %q, want no GH_TOKEN without gh_user", stdout)
+	}
+}
+
+func TestSwitchWarnsWhenGHTokenUnavailable(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("MASK_NAME", "")
+	t.Setenv("MASK_REPO", "")
+	t.Chdir(t.TempDir())
+	writeTestConfigWith(t, func(cfg *config.Config) { withGHUser(cfg, "work", "octocat") })
+	stubGH(t, "", errors.New("not logged in"))
+
+	stdout, stderr, err := runMask(t, "--shell=fish", "switch", "work")
+	if err != nil {
+		t.Fatalf("switch must still succeed: %v", err)
+	}
+	if !strings.Contains(stderr, `could not get a gh token for "octocat"`) {
+		t.Errorf("stderr = %q, want gh warning", stderr)
+	}
+	if strings.Contains(stdout, "GH_TOKEN") {
+		t.Errorf("stdout = %q, want no GH_TOKEN when lookup fails", stdout)
+	}
+	if !strings.Contains(stdout, "set -gx MASK_NAME 'work'") {
+		t.Errorf("stdout = %q, want the mask applied anyway", stdout)
+	}
+}
+
+func TestSwitchKeepsExplicitGHTokenEnv(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("MASK_NAME", "")
+	t.Setenv("MASK_REPO", "")
+	t.Chdir(t.TempDir())
+	writeTestConfigWith(t, func(cfg *config.Config) {
+		withGHUser(cfg, "work", "octocat")
+		m, _ := cfg.Get("work")
+		m.Env = map[string]string{"GH_TOKEN": "explicit"}
+		cfg.Set("work", m)
+	})
+	called := stubGH(t, "resolved", nil)
+
+	stdout, stderr, err := runMask(t, "--shell=fish", "switch", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *called != "" {
+		t.Errorf("gh token looked up for %q, want explicit env to win", *called)
+	}
+	if strings.Contains(stderr, "gh token") {
+		t.Errorf("stderr = %q, want no gh warning", stderr)
+	}
+	if !strings.Contains(stdout, "set -gx GH_TOKEN 'explicit'") {
+		t.Errorf("stdout = %q, want explicit token", stdout)
 	}
 }
 

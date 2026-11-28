@@ -12,8 +12,10 @@ import (
 )
 
 // BuildPayload turns a mask into the environment payload emitted on switch.
-// The SSH key path is expanded before use.
-func BuildPayload(name string, m config.Mask) shellout.Payload {
+// The SSH key path is expanded before use. Extra variables (such as a resolved
+// GitHub token) are added unless the mask's own env table defines the same
+// name, so an explicit user value always wins.
+func BuildPayload(name string, m config.Mask, extra map[string]string) shellout.Payload {
 	key := config.ExpandPath(m.SSHKey)
 	ssh := fmt.Sprintf("ssh -i %s -o IdentitiesOnly=yes", key)
 
@@ -33,10 +35,20 @@ func BuildPayload(name string, m config.Mask) shellout.Payload {
 		{Name: "GIT_CONFIG_VALUE_2", Value: ssh},
 	}
 
-	userNames := make([]string, 0, len(m.Env))
-	for _, k := range sortedKeys(m.Env) {
+	combined := make(map[string]string, len(m.Env)+len(extra))
+	for k, v := range m.Env {
+		combined[k] = v
+	}
+	for k, v := range extra {
+		if _, ok := combined[k]; !ok {
+			combined[k] = v
+		}
+	}
+
+	userNames := make([]string, 0, len(combined))
+	for _, k := range sortedKeys(combined) {
 		userNames = append(userNames, k)
-		vars = append(vars, shellout.Assignment{Name: k, Value: m.Env[k]})
+		vars = append(vars, shellout.Assignment{Name: k, Value: combined[k]})
 	}
 
 	return shellout.Payload{Name: name, Vars: vars, UserEnvNames: userNames}
