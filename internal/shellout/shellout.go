@@ -47,8 +47,14 @@ func Parse(s string) (Shell, bool) {
 
 // LastMaskEnv records the most recent mask in the shell, so `mask on` can put
 // it back after `mask off`. It is deliberately not in managedVars: turning a
-// mask off clears the worn identity but keeps the name for restore.
+// mask off clears the worn name but keeps it for restore, even when the default
+// identity takes over the environment.
 const LastMaskEnv = "MASK_LAST_NAME"
+
+// DefaultEnv marks that the default identity is applied while no named mask is
+// worn. The directory hook uses it to avoid reapplying the default on every
+// prompt; any real mask clears it.
+const DefaultEnv = "MASK_DEFAULT"
 
 // managedVars are the fixed environment variables mask owns. They are always
 // cleared before a new mask is applied so no stale value leaks between masks.
@@ -56,6 +62,7 @@ var managedVars = []string{
 	"MASK_NAME",
 	"MASK_REPO",
 	"MASK_ENV_MASK",
+	DefaultEnv,
 	"GIT_AUTHOR_NAME",
 	"GIT_AUTHOR_EMAIL",
 	"GIT_COMMITTER_NAME",
@@ -78,7 +85,8 @@ type Assignment struct {
 
 // Payload describes the environment change to emit.
 type Payload struct {
-	// Name is the mask name written to MASK_NAME, or "" to turn mask off.
+	// Name is the mask name written to MASK_NAME, or "" when no named mask is
+	// worn: either the default identity or a full clear, depending on Vars.
 	Name string
 	// Repo is the canonical repository id written to MASK_REPO, or "" to
 	// unset it. It is always emitted, even when the mask does not change, so

@@ -114,6 +114,50 @@ func TestBuildPayload(t *testing.T) {
 	}
 }
 
+func TestBuildDefaultPayload(t *testing.T) {
+	m := config.Mask{GitName: "Default", GitEmail: "default@example.com"}
+	p := BuildDefaultPayload(m, nil)
+	if p.Name != "" {
+		t.Errorf("Name = %q, want empty for the default identity", p.Name)
+	}
+	vals := map[string]string{}
+	for _, a := range p.Vars {
+		vals[a.Name] = a.Value
+	}
+	if vals[shellout.DefaultEnv] != "1" {
+		t.Errorf("%s = %q, want 1", shellout.DefaultEnv, vals[shellout.DefaultEnv])
+	}
+	if _, ok := vals[shellout.LastMaskEnv]; ok {
+		t.Errorf("default payload must preserve %s", shellout.LastMaskEnv)
+	}
+	if _, ok := vals["GIT_SSH_COMMAND"]; ok {
+		t.Error("default payload must not pin an SSH key")
+	}
+	if vals["GIT_AUTHOR_NAME"] != "Default" || vals["GIT_COMMITTER_EMAIL"] != "default@example.com" {
+		t.Errorf("identity vars wrong: %+v", vals)
+	}
+	if vals["GIT_CONFIG_COUNT"] != "2" {
+		t.Errorf("GIT_CONFIG_COUNT = %q, want 2", vals["GIT_CONFIG_COUNT"])
+	}
+	if _, ok := vals["GIT_CONFIG_KEY_2"]; ok {
+		t.Error("default payload should not emit core.sshCommand")
+	}
+}
+
+func TestBuildPayloadWithoutSSHKey(t *testing.T) {
+	p := BuildPayload("work", config.Mask{GitName: "W", GitEmail: "w@x.com"}, nil)
+	vals := map[string]string{}
+	for _, a := range p.Vars {
+		vals[a.Name] = a.Value
+	}
+	if _, ok := vals["GIT_SSH_COMMAND"]; ok {
+		t.Error("no ssh_key should mean no GIT_SSH_COMMAND")
+	}
+	if vals["GIT_CONFIG_COUNT"] != "2" {
+		t.Errorf("GIT_CONFIG_COUNT = %q, want 2", vals["GIT_CONFIG_COUNT"])
+	}
+}
+
 func TestBuildPayloadExtraVars(t *testing.T) {
 	m := config.Mask{
 		GitName:  "W",
