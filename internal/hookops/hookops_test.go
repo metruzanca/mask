@@ -156,3 +156,97 @@ func TestLeaveRepoNoMaskDoesNothing(t *testing.T) {
 		t.Errorf("got %+v", d)
 	}
 }
+
+func TestDefaultAppliesAtStartup(t *testing.T) {
+	in := base()
+	in.InRepo = false
+	in.Repo = repo.Info{}
+	in.CurrentRepo = ""
+	in.CurrentMask = ""
+	in.HasDefault = true
+	d := Decide(in)
+	if d.Action != ActionDefault {
+		t.Fatalf("got %+v, want ActionDefault", d)
+	}
+	if d.Notice != "" || d.Log != "" {
+		t.Errorf("default startup should be silent: %+v", d)
+	}
+}
+
+func TestDefaultAppliesInUncachedRepo(t *testing.T) {
+	in := base()
+	in.CurrentRepo = ""
+	in.CurrentMask = ""
+	in.HasDefault = true
+	d := Decide(in)
+	if d.Action != ActionDefault || d.RepoID != "id" {
+		t.Fatalf("got %+v, want default in the current repo", d)
+	}
+}
+
+func TestDefaultDoesNotPreemptRememberedMask(t *testing.T) {
+	in := base()
+	in.CurrentRepo = ""
+	in.CurrentMask = ""
+	in.HasDefault = true
+	in.Cache = CacheMask
+	in.CachedMask = "work"
+	d := Decide(in)
+	if d.Action != ActionSwitch || d.Mask != "work" {
+		t.Fatalf("got %+v, want the remembered mask", d)
+	}
+}
+
+func TestDefaultAlreadyAppliedDoesNothing(t *testing.T) {
+	in := base()
+	in.InRepo = false
+	in.Repo = repo.Info{}
+	in.CurrentRepo = ""
+	in.CurrentMask = ""
+	in.HasDefault = true
+	in.DefaultApplied = true
+	if d := Decide(in); d.Action != ActionNone || d.RepoID != "" {
+		t.Errorf("got %+v", d)
+	}
+}
+
+func TestDefaultAppliesInManualMode(t *testing.T) {
+	in := base()
+	in.Automatic = false
+	in.CurrentMask = ""
+	in.HasDefault = true
+	in.CurrentRepo = ""
+	if d := Decide(in); d.Action != ActionDefault {
+		t.Errorf("got %+v, want default even in manual mode", d)
+	}
+}
+
+func TestDefaultManualModeLeavesCacheAlone(t *testing.T) {
+	in := base()
+	in.Automatic = false
+	in.CurrentMask = ""
+	in.HasDefault = true
+	in.CurrentRepo = ""
+	in.Cache = CacheMask
+	in.CachedMask = "gone"
+	in.MaskExists = func(string) bool { return false }
+	d := Decide(in)
+	if d.Action != ActionDefault || d.Forget {
+		t.Errorf("got %+v, manual mode must not touch repo memory", d)
+	}
+}
+
+func TestOffNoticeMentionsDefault(t *testing.T) {
+	in := base()
+	in.InRepo = false
+	in.Repo = repo.Info{}
+	in.CurrentMask = "work"
+	in.HasDefault = true
+	d := Decide(in)
+	if d.Action != ActionOff {
+		t.Fatalf("got %+v", d)
+	}
+	if !strings.Contains(d.Notice, "(default identity)") {
+		t.Errorf("notice = %q, want default identity hint", d.Notice)
+	}
+}

@@ -1,7 +1,8 @@
 // Package hookops decides what the automatic directory hook should do when the
 // shell changes directory. It is UI- and IO-free so the whole precedence matrix
 // can be unit-tested: entering a repository applies its remembered mask, leaving
-// one takes the mask off, and nested repositories resolve innermost-first.
+// one takes the mask off or returns to the default identity, and nested
+// repositories resolve innermost-first.
 package hookops
 
 import (
@@ -20,6 +21,8 @@ const (
 	ActionOff
 	// ActionSwitch applies Mask.
 	ActionSwitch
+	// ActionDefault applies the default identity while leaving MASK_NAME unset.
+	ActionDefault
 )
 
 // CacheKind is what mask remembers about a repository.
@@ -50,6 +53,12 @@ type Input struct {
 	Cache CacheKind
 	// CachedMask is the remembered mask when Cache is CacheMask.
 	CachedMask string
+	// HasDefault reports whether a default identity is configured. It is
+	// applied whenever no named mask is worn.
+	HasDefault bool
+	// DefaultApplied is $MASK_DEFAULT in the calling shell: true when the
+	// default identity is already exported.
+	DefaultApplied bool
 	// MaskExists reports whether a mask name is still configured.
 	MaskExists func(string) bool
 }
@@ -78,6 +87,17 @@ func Decide(in Input) Decision {
 	}
 	d := Decision{RepoID: nowID}
 
+	// The default identity is the baseline whenever no named mask is worn. It
+	// is not a per-repo change, so it applies even when automatic mode is off.
+	// A repo that automatic mode is about to mask is left to that switch.
+	if in.HasDefault && !in.DefaultApplied && in.CurrentMask == "" && !switchPending(in) {
+		d.Action = ActionDefault
+		if in.Automatic && staleCache(in) {
+			d.Forget = true
+		}
+		return d
+	}
+
 	if !in.Automatic {
 		return d
 	}
@@ -85,12 +105,17 @@ func Decide(in Input) Decision {
 		return d
 	}
 
+	suffix := ""
+	if in.HasDefault {
+		suffix = " (default identity)"
+	}
+
 	if !in.InRepo {
 		if in.CurrentMask == "" {
 			return d
 		}
 		d.Action = ActionOff
-		d.Notice = fmt.Sprintf("left repo -> took off %q", in.CurrentMask)
+		d.Notice = fmt.Sprintf("left repo -> took off %q%s", in.CurrentMask, suffix)
 		d.Log = d.Notice
 		return d
 	}
@@ -102,7 +127,7 @@ func Decide(in Input) Decision {
 			return d
 		}
 		d.Action = ActionOff
-		d.Notice = fmt.Sprintf("entered %s -> no mask here, took off %q", root, in.CurrentMask)
+		d.Notice = fmt.Sprintf("entered %s -> no mask here, took off %q%s", root, in.CurrentMask, suffix)
 		d.Log = d.Notice
 	case CacheMask:
 		if in.MaskExists != nil && in.MaskExists(in.CachedMask) {
@@ -121,15 +146,29 @@ func Decide(in Input) Decision {
 			return d
 		}
 		d.Action = ActionOff
-		d.Notice = fmt.Sprintf("entered %s -> remembered mask %q no longer exists, took off %q", root, in.CachedMask, in.CurrentMask)
+		d.Notice = fmt.Sprintf("entered %s -> remembered mask %q no longer exists, took off %q%s", root, in.CachedMask, in.CurrentMask, suffix)
 		d.Log = d.Notice
 	default:
 		if in.CurrentMask == "" {
 			return d
 		}
 		d.Action = ActionOff
-		d.Notice = fmt.Sprintf("entered %s -> no mask remembered, took off %q", root, in.CurrentMask)
+		d.Notice = fmt.Sprintf("entered %s -> no mask remembered, took off %q%s", root, in.CurrentMask, suffix)
 		d.Log = d.Notice
 	}
 	return d
+}
+
+// switchPending reports whether automatic mode will apply a remembered mask on
+// this transition, so the default identity must not preempt it.
+func switchPending(in Input) bool {
+	if !in.Automatic || !in.InRepo || in.Cache != CacheMask {
+		return false
+	}
+	return in.MaskExists == nil || in.MaskExists(in.CachedMask)
+}
+
+// staleCache reports whether the repo remembers a mask that no longer exists.
+func staleCache(in Input) bool {
+	return in.Cache == CacheMask && in.MaskExists != nil && !in.MaskExists(in.CachedMask)
 }
