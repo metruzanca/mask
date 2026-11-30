@@ -173,6 +173,44 @@ func CreateForm() (CreateResult, error) {
 	return res, nil
 }
 
+// DefaultForm asks which identity to use when no mask is worn, prefilled with
+// the current git identity. An empty result means the user chose to skip the
+// default profile.
+func DefaultForm(gitName, gitEmail string) (config.Mask, error) {
+	res := config.Mask{GitName: gitName, GitEmail: gitEmail}
+	checkPair := func(string) error {
+		if (strings.TrimSpace(res.GitName) == "") != (strings.TrimSpace(res.GitEmail) == "") {
+			return errors.New("set both the default name and email, or leave both blank")
+		}
+		return nil
+	}
+	err := huh.NewForm(
+		huh.NewGroup(
+			huh.NewInput().
+				Title("Default git user.name").
+				Description("Used when no mask is worn; leave both fields blank to skip").
+				Placeholder("Jane Doe").
+				Value(&res.GitName).
+				Validate(checkPair),
+			huh.NewInput().
+				Title("Default git user.email").
+				Description("Commits outside a mask will use this identity").
+				Placeholder("jane@example.com").
+				Value(&res.GitEmail).
+				Validate(checkPair),
+		),
+	).Run()
+	if err != nil {
+		return config.Mask{}, err
+	}
+	res.GitName = strings.TrimSpace(res.GitName)
+	res.GitEmail = strings.TrimSpace(res.GitEmail)
+	if res.GitName == "" || res.GitEmail == "" {
+		return config.Mask{}, nil
+	}
+	return res, nil
+}
+
 // SettingsForm asks whether per-repo automatic masking should be on and
 // returns "automatic" or "manual".
 func SettingsForm(automatic bool) (string, error) {

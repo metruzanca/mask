@@ -77,11 +77,11 @@ func newCreate() *cobra.Command {
 			if !term.IsTerminal(int(os.Stdin.Fd())) {
 				return errors.New("`mask create` needs an interactive terminal")
 			}
-			res, err := ui.CreateForm()
+			cfg, err := loadOrInit()
 			if err != nil {
 				return err
 			}
-			cfg, err := loadOrInit()
+			res, err := ui.CreateForm()
 			if err != nil {
 				return err
 			}
@@ -243,15 +243,19 @@ func newOff() *cobra.Command {
 			worn := os.Getenv("MASK_NAME")
 			info, inRepo := currentRepo()
 			notify := true
+			payload := maskops.OffPayload()
 			if cfg, err := config.Load(); err == nil {
 				notify = cfg.Notify()
+				if m, ok := cfg.DefaultMask(); ok {
+					payload = buildDefaultPayload(cmd, m)
+				}
 				if cfg.Automatic() && inRepo {
 					if err := rememberNone(info); err != nil {
 						fmt.Fprintf(cmd.ErrOrStderr(), "mask: could not remember repo: %v\n", err)
 					}
 				}
 			}
-			out, err := shellout.Render(shell, maskops.OffPayload())
+			out, err := shellout.Render(shell, payload)
 			if err != nil {
 				return err
 			}
@@ -281,11 +285,19 @@ func newList() *cobra.Command {
 				return err
 			}
 			names := cfg.Names()
-			if len(names) == 0 {
+			def, hasDefault := cfg.DefaultMask()
+			if len(names) == 0 && !hasDefault {
 				fmt.Fprintln(cmd.OutOrStdout(), "No masks defined.")
 				return nil
 			}
 			current := os.Getenv("MASK_NAME")
+			if hasDefault {
+				marker := "  "
+				if current == "" && os.Getenv(shellout.DefaultEnv) != "" {
+					marker = "* "
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "%s%-16s %s <%s>\n", marker, "(default)", def.GitName, def.GitEmail)
+			}
 			for _, name := range names {
 				m, _ := cfg.Get(name)
 				marker := "  "
@@ -480,17 +492,20 @@ func newHook() *cobra.Command {
 					return cfgErr
 				}
 			}
+			defaultMask, hasDefault := cfg.DefaultMask()
 
 			st, _ := state.Load()
 			info, inRepo := currentRepo()
 
 			in := hookops.Input{
-				Automatic:   cfg.Automatic(),
-				CurrentMask: os.Getenv("MASK_NAME"),
-				CurrentRepo: os.Getenv("MASK_REPO"),
-				InRepo:      inRepo,
-				Repo:        info,
-				MaskExists:  func(name string) bool { _, ok := cfg.Get(name); return ok },
+				Automatic:      cfg.Automatic(),
+				CurrentMask:    os.Getenv("MASK_NAME"),
+				CurrentRepo:    os.Getenv("MASK_REPO"),
+				InRepo:         inRepo,
+				Repo:           info,
+				HasDefault:     hasDefault,
+				DefaultApplied: os.Getenv(shellout.DefaultEnv) != "",
+				MaskExists:     func(name string) bool { _, ok := cfg.Get(name); return ok },
 			}
 			if inRepo {
 				if rec, ok := st.Lookup(info.ID); ok {
@@ -530,9 +545,18 @@ func newHook() *cobra.Command {
 				payload = buildPayload(cmd, d.Mask, m)
 				payload.Repo = d.RepoID
 			case hookops.ActionOff:
-				// The empty payload clears the mask; only the repo marker is
-				// carried forward.
-				payload = shellout.Payload{Repo: d.RepoID}
+				// The mask is removed. With a default identity configured, the
+				// shell keeps that identity instead of falling back to the
+				// machine's git config.
+				if hasDefault {
+					payload = buildDefaultPayload(cmd, defaultMask)
+				} else {
+					payload = shellout.Payload{Repo: d.RepoID}
+				}
+				payload.Repo = d.RepoID
+			case hookops.ActionDefault:
+				payload = buildDefaultPayload(cmd, defaultMask)
+				payload.Repo = d.RepoID
 			}
 
 			out, err := shellout.Render(shell, payload)
@@ -566,18 +590,34 @@ var ghToken = func(user string) (string, error) {
 // mask's env table wins. A missing or unauthenticated gh only warns: a broken
 // directory hook must never stop a switch.
 func buildPayload(cmd *cobra.Command, name string, m config.Mask) shellout.Payload {
-	var extra map[string]string
-	if m.GHUser != "" {
-		if _, ok := m.Env["GH_TOKEN"]; !ok {
-			token, err := ghToken(m.GHUser)
-			if err != nil {
-				fmt.Fprintf(cmd.ErrOrStderr(), "mask: could not get a gh token for %q: %v\n", m.GHUser, err)
-			} else if token != "" {
-				extra = map[string]string{"GH_TOKEN": token}
-			}
-		}
+	return maskops.BuildPayload(name, m, ghExtra(cmd, m))
+}
+
+// buildDefaultPayload builds the payload for the identity used when no named
+// mask is worn. It leaves MASK_NAME unset and marks MASK_DEFAULT.
+func buildDefaultPayload(cmd *cobra.Command, m config.Mask) shellout.Payload {
+	return maskops.BuildDefaultPayload(m, ghExtra(cmd, m))
+}
+
+// ghExtra resolves a mask's gh_user account into a GH_TOKEN unless the mask
+// already sets one explicitly. A missing gh only warns: a broken directory hook
+// must never stop a switch.
+func ghExtra(cmd *cobra.Command, m config.Mask) map[string]string {
+	if m.GHUser == "" {
+		return nil
 	}
-	return maskops.BuildPayload(name, m, extra)
+	if _, ok := m.Env["GH_TOKEN"]; ok {
+		return nil
+	}
+	token, err := ghToken(m.GHUser)
+	if err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "mask: could not get a gh token for %q: %v\n", m.GHUser, err)
+		return nil
+	}
+	if token == "" {
+		return nil
+	}
+	return map[string]string{"GH_TOKEN": token}
 }
 
 // currentRepo resolves the repository containing the working directory.
@@ -625,6 +665,7 @@ func runStatus(cmd *cobra.Command) error {
 		name, email = globalGitIdentity()
 	}
 	report := maskops.Describe(os.Getenv("MASK_NAME"), name, email)
+	report.Default = report.Name == "" && os.Getenv(shellout.DefaultEnv) != ""
 	if _, err := io.WriteString(cmd.OutOrStdout(), maskops.RenderReport(report)); err != nil {
 		return err
 	}
@@ -663,6 +704,25 @@ func globalGitIdentity() (string, string) {
 	return name, email
 }
 
+// gitIdentity is the identity a generated default profile starts from. The
+// default applies everywhere, so it reads the global git config rather than a
+// repo-local override. It is a variable so tests can stub the lookup.
+var gitIdentity = func() (string, string) {
+	name, _ := gitConfigGlobal("user.name")
+	email, _ := gitConfigGlobal("user.email")
+	return name, email
+}
+
+// gitConfigGlobal reads one global git config value, ignoring repo-local
+// overrides. Missing git or config yields an error.
+func gitConfigGlobal(key string) (string, error) {
+	out, err := exec.Command("git", "config", "--global", "--get", key).Output()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
 func gitConfig(key string) (string, error) {
 	out, err := exec.Command("git", "config", "--get", key).Output()
 	if err != nil {
@@ -671,15 +731,51 @@ func gitConfig(key string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
+// loadOrInit loads the config, generating it on first use. A new config gets a
+// [default] profile: the identity used whenever no named mask is worn. On a
+// terminal the user confirms or edits it; otherwise it is seeded from their
+// current git identity, and skipped when git has none.
 func loadOrInit() (*config.Config, error) {
 	cfg, err := config.Load()
+	if err == nil {
+		return cfg, nil
+	}
+	if !errors.Is(err, config.ErrNotExist) {
+		return nil, err
+	}
+	cfg = &config.Config{Masks: map[string]config.Mask{}}
+	m, ok, err := seedDefault()
 	if err != nil {
-		if errors.Is(err, config.ErrNotExist) {
-			return &config.Config{Masks: map[string]config.Mask{}}, nil
-		}
+		return nil, err
+	}
+	if ok {
+		cfg.Default = &m
+	}
+	if err := cfg.Save(); err != nil {
 		return nil, err
 	}
 	return cfg, nil
+}
+
+// seedDefault builds the first-run default profile. On a terminal it asks the
+// user, prefilled with the git identity; elsewhere it uses that identity
+// silently.
+func seedDefault() (config.Mask, bool, error) {
+	name, email := gitIdentity()
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		m, err := ui.DefaultForm(name, email)
+		if err != nil {
+			return config.Mask{}, false, err
+		}
+		if m.GitName != "" && m.GitEmail != "" {
+			return m, true, nil
+		}
+		return config.Mask{}, false, nil
+	}
+	if name != "" && email != "" {
+		return config.Mask{GitName: name, GitEmail: email}, true, nil
+	}
+	return config.Mask{}, false, nil
 }
 
 // resolveShell prefers the --shell flag set by the installed wrapper, then

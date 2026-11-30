@@ -366,3 +366,162 @@ func TestConfigRejectsInvalidValue(t *testing.T) {
 		t.Errorf("err = %v, want value hint", err)
 	}
 }
+
+func stubGitIdentity(t *testing.T, name, email string) {
+	t.Helper()
+	orig := gitIdentity
+	gitIdentity = func() (string, string) { return name, email }
+	t.Cleanup(func() { gitIdentity = orig })
+}
+
+func withDefault(cfg *config.Config, name, email string) {
+	cfg.Default = &config.Mask{GitName: name, GitEmail: email}
+}
+
+func TestFirstRunGeneratesDefault(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	stubGitIdentity(t, "Sam", "sam@example.com")
+
+	if _, _, err := runMask(t, "config", "setting.notify"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("load generated config: %v", err)
+	}
+	m, ok := cfg.DefaultMask()
+	if !ok {
+		t.Fatal("generated config has no [default] profile")
+	}
+	if m.GitName != "Sam" || m.GitEmail != "sam@example.com" {
+		t.Errorf("default = %+v, want the git identity", m)
+	}
+}
+
+func TestFirstRunSkipsDefaultWithoutIdentity(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	stubGitIdentity(t, "", "")
+
+	if _, _, err := runMask(t, "config", "setting.notify"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("load generated config: %v", err)
+	}
+	if _, ok := cfg.DefaultMask(); ok {
+		t.Error("no git identity should mean no [default] profile")
+	}
+}
+
+func TestOffAppliesDefault(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("MASK_NAME", "work")
+	t.Setenv("MASK_REPO", "")
+	t.Setenv("MASK_DEFAULT", "")
+	t.Chdir(t.TempDir())
+	writeTestConfigWith(t, func(cfg *config.Config) {
+		withDefault(cfg, "Default", "default@example.com")
+	})
+
+	stdout, stderr, err := runMask(t, "--shell=fish", "off")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stderr, `mask: took off "work"`) {
+		t.Errorf("stderr = %q, want off notice", stderr)
+	}
+	for _, want := range []string{
+		"set -e MASK_NAME",
+		"set -gx GIT_AUTHOR_NAME 'Default'",
+		"set -gx GIT_COMMITTER_EMAIL 'default@example.com'",
+		"set -gx MASK_DEFAULT '1'",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout = %q, want %q", stdout, want)
+		}
+	}
+	if strings.Contains(stdout, "set -gx MASK_NAME") {
+		t.Errorf("stdout = %q, default must leave MASK_NAME unset", stdout)
+	}
+	if strings.Contains(stdout, "MASK_LAST_NAME") {
+		t.Errorf("stdout = %q, default must preserve the last mask", stdout)
+	}
+}
+
+func TestHookAppliesDefaultOnFreshShell(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("MASK_NAME", "")
+	t.Setenv("MASK_REPO", "")
+	t.Setenv("MASK_DEFAULT", "")
+	t.Chdir(t.TempDir())
+	writeTestConfigWith(t, func(cfg *config.Config) {
+		withDefault(cfg, "Default", "default@example.com")
+	})
+
+	stdout, stderr, err := runMask(t, "--shell=fish", "_hook")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stderr != "" {
+		t.Errorf("stderr = %q, want a silent baseline", stderr)
+	}
+	for _, want := range []string{
+		"set -gx GIT_AUTHOR_NAME 'Default'",
+		"set -gx MASK_DEFAULT '1'",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout = %q, want %q", stdout, want)
+		}
+	}
+	if strings.Contains(stdout, "set -gx MASK_NAME") {
+		t.Errorf("stdout = %q, default must leave MASK_NAME unset", stdout)
+	}
+}
+
+func TestHookSkipsDefaultWhenAlreadyApplied(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("MASK_NAME", "")
+	t.Setenv("MASK_REPO", "")
+	t.Setenv("MASK_DEFAULT", "1")
+	t.Chdir(t.TempDir())
+	writeTestConfigWith(t, func(cfg *config.Config) {
+		withDefault(cfg, "Default", "default@example.com")
+	})
+
+	stdout, _, err := runMask(t, "--shell=fish", "_hook")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(stdout, "GIT_AUTHOR_NAME") {
+		t.Errorf("stdout = %q, default should not be reapplied", stdout)
+	}
+	if !strings.Contains(stdout, "repo marker only") {
+		t.Errorf("stdout = %q, want a repo-only payload", stdout)
+	}
+}
+
+func TestListShowsDefault(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("MASK_NAME", "")
+	t.Setenv("MASK_DEFAULT", "1")
+	writeTestConfigWith(t, func(cfg *config.Config) {
+		withDefault(cfg, "Default", "default@example.com")
+	})
+
+	stdout, _, err := runMask(t, "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stdout, "* (default)") {
+		t.Errorf("stdout = %q, want an active default row", stdout)
+	}
+	if !strings.Contains(stdout, "Default <default@example.com>") {
+		t.Errorf("stdout = %q, want the default identity", stdout)
+	}
+	for _, name := range []string{"personal", "work"} {
+		if !strings.Contains(stdout, name) {
+			t.Errorf("stdout = %q, want mask %q", stdout, name)
+		}
+	}
+}
