@@ -1,6 +1,7 @@
 // Package config loads and saves the mask configuration file at
-// ~/.config/mask/config.toml. A config holds named masks, each with the git
-// identity and SSH key to wear, plus optional environment variables.
+// ~/.config/mask/config.toml. A config holds a default identity, named masks
+// each with the git identity and SSH key to wear, plus optional environment
+// variables.
 package config
 
 import (
@@ -16,9 +17,9 @@ import (
 
 // Mask is one named identity.
 type Mask struct {
-	GitName  string `toml:"git_name"`
-	GitEmail string `toml:"git_email"`
-	SSHKey   string `toml:"ssh_key"`
+	GitName  string `toml:"git_name,omitempty"`
+	GitEmail string `toml:"git_email,omitempty"`
+	SSHKey   string `toml:"ssh_key,omitempty"`
 	// GHUser names a gh CLI account. When set, mask resolves that account's
 	// token and exports it as GH_TOKEN, so gh commands act as that account
 	// without changing gh's global active account. Optional.
@@ -38,8 +39,21 @@ type Settings struct {
 
 // Config is the whole config file.
 type Config struct {
-	Masks    map[string]Mask `toml:"mask"`
+	// Default is the identity exported when no named mask is worn. It is
+	// optional; an older config without one keeps the previous behavior of
+	// falling back to the machine's git config.
+	Default  *Mask           `toml:"default,omitempty"`
+	Masks    map[string]Mask `toml:"mask,omitempty"`
 	Settings Settings        `toml:"settings,omitempty"`
+}
+
+// DefaultMask returns the default identity and reports whether one is
+// configured.
+func (c *Config) DefaultMask() (Mask, bool) {
+	if c.Default == nil {
+		return Mask{}, false
+	}
+	return *c.Default, true
 }
 
 // Automatic reports whether per-repo automatic masking is enabled. It defaults

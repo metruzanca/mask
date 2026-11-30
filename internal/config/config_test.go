@@ -55,6 +55,34 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	}
 }
 
+func TestDefaultRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	cfg := &Config{}
+	cfg.Default = &Mask{GitName: "Sam", GitEmail: "sam@example.com"}
+	cfg.Set("work", Mask{GitName: "Work"})
+	if err := cfg.SaveFile(path); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, ok := got.DefaultMask()
+	if !ok {
+		t.Fatal("default missing after round trip")
+	}
+	if m.GitName != "Sam" || m.GitEmail != "sam@example.com" {
+		t.Errorf("default mismatch: %+v", m)
+	}
+}
+
+func TestDefaultMissing(t *testing.T) {
+	cfg := &Config{}
+	if _, ok := cfg.DefaultMask(); ok {
+		t.Error("empty config should have no default")
+	}
+}
+
 func TestLoadMissing(t *testing.T) {
 	_, err := LoadFile(filepath.Join(t.TempDir(), "nope.toml"))
 	if !errors.Is(err, ErrNotExist) {
