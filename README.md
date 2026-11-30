@@ -15,7 +15,8 @@ Everything is applied through environment variables. Nothing is written to your
 git config, and secrets never touch shell history.
 
 By default it is **automatic**: enter a repository and it puts on the mask you
-last wore there; leave and it takes the mask off.
+last wore there; leave and it takes the mask off, returning to your **default
+identity**.
 
 [Installation](#installation) • [Quick start](#quick-start) • [Automatic mode](#automatic-mode) • [Starship prompt](#starship-prompt) • [Configuration](#configuration) • [Troubleshooting](#troubleshooting)
 
@@ -25,6 +26,9 @@ last wore there; leave and it takes the mask off.
 
 * **Per-repository memory.** A repo remembers the mask you last wore in it, and
   restores it whenever you `cd` back in.
+* **A codified default.** The first run records your git identity as a default
+  profile, so commits outside a mask use values you chose instead of whatever
+  `~/.gitconfig` happens to say.
 * **Nothing written to git config.** Identity and SSH key are exported as
   environment variables, so a read-only or managed `~/.gitconfig` is fine.
 * **SSH key per identity.** `git push` uses the key belonging to the mask, not
@@ -66,6 +70,12 @@ Now create your first mask:
 $ mask create
 ```
 
+The first time it writes `config.toml`, mask also asks for a **default
+identity**, prefilled from your global git config. That identity is used
+whenever no mask is worn, so commits outside a mask do not silently depend on
+`~/.gitconfig`. In a non-interactive run mask uses the global git identity
+directly, and skips the default profile when git has none.
+
 The form asks for a name, git name, email, and SSH key. If you do not have a
 key yet, pick **Create a new SSH key** and mask runs `ssh-keygen` for you
 (Ed25519, optional passphrase). Then pick a repository and choose a mask there:
@@ -89,7 +99,7 @@ $ cd ~/dev/work-site
 mask: entered /home/sam/dev/work-site -> wearing "work"
 
 $ cd ~/dev/personal-blog
-mask: entered /home/sam/dev/personal-blog -> no mask remembered, took off "work"
+mask: entered /home/sam/dev/personal-blog -> no mask remembered, took off "work" (default identity)
 ```
 
 Wear a mask in `personal-blog` once, and it will be restored on every later
@@ -119,6 +129,11 @@ sources the output of `mask switch`, which exports:
 * `GIT_CONFIG_*` entries for `user.name`, `user.email`, and `core.sshCommand`
 * `MASK_NAME`, plus any environment variables defined on the mask
 
+When no mask is worn, the same identity variables are exported from
+`[default]`, with `MASK_NAME` left unset and `MASK_DEFAULT=1` marking that the
+default identity is active. The default profile has no `ssh_key` unless you add
+one, so pushes keep using your normal SSH setup.
+
 `git push` therefore uses the key belonging to the mask, not whichever key
 happens to come first in your agent:
 
@@ -136,7 +151,7 @@ mask switch          # toggle between two masks, dropdown for three or more
 mask switch work     # or name one directly
 mask                 # what you're wearing now
 mask list            # all configured masks
-mask off             # take it off, and remember that here
+mask off             # take it off, return to the default identity, remember it here
 mask on              # put the last mask back on
 mask settings        # automatic vs manual control
 mask settings off    # same, without the form
@@ -158,11 +173,13 @@ mask version         # print the version
 
 ### Turning a mask off, and back on
 
-`mask off` clears the identity and remembers "no mask here" for the current
-repository, so it stays off. `mask on` reverses that: it restores the mask
-remembered for the repository, or the last mask worn in the shell when the
-repository has no memory. `mask off` prints a one-line confirmation naming the
-mask it removed, and stays quiet when no mask is worn.
+`mask off` removes the mask, applies the **default identity**, and remembers "no
+mask here" for the current repository, so it stays off. A config without a
+`[default]` profile keeps the older behavior of clearing the identity entirely.
+`mask on` reverses `mask off`: it restores the mask remembered for the
+repository, or the last mask worn in the shell when the repository has no
+memory. `mask off` prints a one-line confirmation naming the mask it removed,
+and stays quiet when no mask is worn.
 
 ### Starship prompt
 
@@ -205,19 +222,20 @@ and repository memory still work as usual.
 When the shell wrapper is loaded, `mask` reacts to directory changes:
 
 * Enter a repo you have worn a mask in before and it puts that mask on.
-* Enter a repo with no memory and it takes the mask off.
-* Leave every repo and it takes the mask off.
+* Enter a repo with no memory and it returns to the default identity.
+* Leave every repo and it returns to the default identity.
 * Nested repos resolve to the innermost one. Leaving the inner repo restores
   the outer repo's mask.
 * Worktrees and submodules are tracked by their git directory, so two worktrees
   of the same repository share one memory entry.
-* A new shell that starts inside a repo syncs immediately.
+* A new shell starts on the default identity, and inside a repo it syncs to that
+  repo's mask immediately.
 
 Every automatic change prints a notice naming the mask that went on or off, for
 example `mask: entered ~/dev/foo -> wearing "work"` or
-`mask: left repo -> took off "work"`. Set `notify = false` under `[settings]`
-or run `mask config setting.notify false` to turn these notices off; the mask
-still changes, it just does so quietly.
+`mask: left repo -> took off "work" (default identity)`. Set `notify = false`
+under `[settings]` or run `mask config setting.notify false` to turn these
+notices off; the mask still changes, it just does so quietly.
 
 Repo memory is written when you run `mask switch <name>` inside a repository.
 `mask off` inside a repository records an explicit "no mask here", so the
@@ -233,7 +251,8 @@ mask settings off
 
 Or set `automatic = false` under `[settings]` in the config file. The mask then
 only changes when you run `mask switch` or `mask off`, and it lasts for the
-shell session. A new terminal starts unmasked.
+shell session. A new terminal starts on your default identity. The default is
+applied even in manual mode because it is the baseline, not a repository change.
 
 Repo memory is not touched while manual, so `switch` and `off` change only the
 current shell. Turning automatic back on picks up wherever the memory was left.
@@ -241,10 +260,15 @@ current shell. Turning automatic back on picks up wherever the memory was left.
 ## Configuration
 
 The config lives at `~/.config/mask/config.toml` (or
-`$XDG_CONFIG_HOME/mask/config.toml`). `mask create` writes the basics; edit the
+`$XDG_CONFIG_HOME/mask/config.toml`). The first command that needs to write it
+creates it with a default identity, seeded from your global git config; edit the
 file to add environment variables or fine-tune settings.
 
 ```toml
+[default]
+  git_name  = "Sam"
+  git_email = "sam@personal.example"
+
 [mask.personal]
   git_name  = "Sam"
   git_email = "sam@personal.example"
@@ -262,6 +286,25 @@ file to add environment variables or fine-tune settings.
 automatic = true
 notify    = true
 ```
+
+### The default identity
+
+`[default]` is used whenever no mask is worn: after `mask off`, when you leave a
+repository, and in a new shell. `mask` asks for it once, prefilled from your
+global git config. Non-interactive runs seed it from git silently, and skip the
+profile when git has no identity configured.
+
+Unlike a mask, the generated default has no `ssh_key`, so pushes keep using your
+normal SSH agent and config. Add `ssh_key` to `[default]` if you want to pin
+pushes as well. The default profile accepts `env` and `gh_user` like any mask.
+
+No mask is still "no mask": `MASK_NAME` stays unset, `mask` reports
+`No mask worn (default identity)`, and the Starship badge stays hidden.
+`MASK_DEFAULT=1` marks that the baseline is applied, so the directory hook does
+not reapply it on every prompt.
+
+Edit `[default]` to change the identity commits use outside masks. Delete it to
+return to the old behavior of falling back to `~/.gitconfig`.
 
 Environment variables in a mask's `env` table are exported with the mask and
 removed when it goes off:
@@ -297,7 +340,8 @@ without a token, so a directory change never fails. An explicit `GH_TOKEN` in
 `[mask.<name>.env]` takes precedence over `gh_user`.
 
 Both settings can also be changed from the CLI with `mask config`, which
-creates the config file when it is missing:
+creates the config file when it is missing. On a terminal, the first write asks
+for the default identity before saving:
 
 ```sh
 mask config                          # show every setting
@@ -308,24 +352,25 @@ mask config setting.automatic true
 
 ### Choosing a default
 
-How you split things up is up to you:
+The generated default follows the git identity you already had, so nothing
+changes on day one. From there:
 
-* **Mask as your default.** Create a mask for your main identity and wear it in
-  your everyday repos. Everything is set explicitly, so you never depend on the
-  machine's global git config.
-* **Global config as your default.** Leave your main identity in `~/.gitconfig`
-  and create masks only for other identities, such as `work`. Repos that should
-  use the default stay unmasked; run `mask switch work` in the rest.
+* **Edit `[default]`** to choose exactly which identity commits use outside
+  masks, independent of `~/.gitconfig`.
+* **Delete `[default]`** to fall back to `~/.gitconfig` exactly as older
+  versions did.
+* **Use masks for everything else.** Add a `work` mask and wear it in work repos;
+  everything else keeps the default.
 
-Either way, automatic mode applies the mask a repo was last given, and a repo
-with no memory falls back to your global git config.
+Automatic mode still applies the mask a repo was last given. A repo with no
+memory returns to the default identity.
 
 ## Files
 
 All files live under `~/.config/mask/` (or `$XDG_CONFIG_HOME/mask/`):
 
-* `config.toml`: masks and settings. Hand-edited or managed with `mask create`
-  and `mask settings`.
+* `config.toml`: the default identity, masks, and settings. Hand-edited or
+  managed with `mask create`, `mask config`, and `mask settings`.
 * `repos.toml`: the repository-to-mask memory used by automatic mode. Kept
   separate on purpose, so you can commit it to your dotfiles or ignore it
   independently.
